@@ -45,6 +45,28 @@ ensure_identity muxbook-admin-1
 ensure_identity muxbook-admin-2
 ensure_identity muxbook-operator-1
 
+# Muxbook's keys must belong to Muxbook alone. Stop if any muxbook-* address
+# is also held by another identity in the keystore (another project's key, or
+# an identity created from the same seed).
+ensure_unshared_keys() {
+  local ours="" theirs="" name address
+  for name in $("$STELLAR" keys ls); do
+    address=$("$STELLAR" keys address "$name" 2>/dev/null) || continue
+    if [[ "$name" == muxbook-* ]]; then
+      ours+="$address"$'\n'
+    else
+      theirs+="$address"$'\n'
+    fi
+  done
+  ours=$(printf '%s' "$ours" | sort)
+  theirs=$(printf '%s' "$theirs" | sort)
+  if [ -n "$(printf '%s\n' "$ours" | uniq -d)" ] || [ -n "$(comm -12 <(printf '%s\n' "$ours") <(printf '%s\n' "$theirs"))" ]; then
+    echo "A muxbook-* key is shared with another identity; generate fresh keys before deploying." >&2
+    exit 1
+  fi
+}
+ensure_unshared_keys
+
 "$STELLAR" contract build
 
 admins="[\"$(public_key_hex muxbook-admin-1)\",\"$(public_key_hex muxbook-admin-2)\"]"
