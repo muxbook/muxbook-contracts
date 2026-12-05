@@ -98,7 +98,9 @@ The script creates CLI identities `muxbook-deployer` (funded), `muxbook-admin-1`
 |---|---|
 | Omnibus account | [`CBDG2VD2A6KRCA5Z3VNBTPV5YBDUXR4MAQJ5LYSABBABPHR54NOBX6X6`](https://stellar.expert/explorer/testnet/contract/CBDG2VD2A6KRCA5Z3VNBTPV5YBDUXR4MAQJ5LYSABBABPHR54NOBX6X6) |
 | Wasm hash | `612d1c00c477eefc6567be832078f289452e668983e733a0e6062180d9fd0143` |
-| Enabled token | Native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
+| Enabled token | Native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`: max 1000 XLM per payout, 5000 XLM per day, payouts above 250 XLM wait 300 s ([`set_policy` tx](https://stellar.expert/explorer/testnet/tx/64bb950b9c49f18f69debe632dd26d4b1269ab6c1890fffac66013af48dff48a)) |
+
+The backend README lists a full testnet run against this deployment: deposits to `W…` addresses, immediate and timelocked payouts, a cancellation, and a book transfer, each with its transaction.
 
 ## Token compatibility
 
