@@ -1,0 +1,21 @@
+[package]
+name = "muxbook-omnibus"
+description = "A Soroban smart account that holds funds for many customers, each paid through their own W-address (CAP-84)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+ed25519-dalek = "1.0.1"
+rand = "0.7.3"

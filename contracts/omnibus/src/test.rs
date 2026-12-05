@@ -1,0 +1,785 @@
+#![cfg(test)]
+//! Tests for the omnibus account.
+//!
+//! Most tests use `env.mock_all_auths()` so they can focus on the business
+//! rules. The `check_auth_*` tests call `__check_auth` directly with real
+//! ed25519 signatures, and `end_to_end_payout_with_real_signatures` runs a
+//! whole payout with no mocking at all.
+extern crate std;
+
+use std::string::ToString;
+
+use ed25519_dalek::{Keypair, Signer};
+use rand::{rngs::StdRng, SeedableRng};
+use soroban_sdk::{
+    auth::{Context, ContractContext},
+    testutils::{Address as _, BytesN as _, Events as _, Ledger as _, MuxedAddress as _},
+    token::{StellarAssetClient, TokenClient},
+    vec,
+    xdr::{
+        self, HashIdPreimage, HashIdPreimageSorobanAuthorization, InvokeContractArgs, Limits,
+        ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+        SorobanAuthorizedInvocation, SorobanCredentials, StringM, VecM, WriteXdr,
+    },
+    Address, Bytes, BytesN, Env, Event as _, IntoVal, MuxedAddress, Symbol, TryFromVal, Val, Vec,
+};
+
+use crate::events;
+use crate::{Error, OmnibusAccount, OmnibusAccountClient, Role, SignerSig, TokenPolicy};
+
+// ----------------------------------------------------------------------
+// Fixtures
+// ----------------------------------------------------------------------
+
+/// Two admin keys and two operator keys, generated from a fixed seed so the
+/// tests are repeatable.
+struct Keys {
+    admins: [Keypair; 2],
+    operators: [Keypair; 2],
+}
+
+fn keys() -> Keys {
+    let mut rng = StdRng::seed_from_u64(7);
+    Keys {
+        admins: [Keypair::generate(&mut rng), Keypair::generate(&mut rng)],
+        operators: [Keypair::generate(&mut rng), Keypair::generate(&mut rng)],
+    }
+}
+
+fn public_key(env: &Env, key: &Keypair) -> BytesN<32> {
+    BytesN::from_array(env, &key.public.to_bytes())
+}
+
+struct Setup<'a> {
+    env: Env,
+    keys: Keys,
+    account: OmnibusAccountClient<'a>,
+    token: Address,
+    token_client: TokenClient<'a>,
+    token_admin: StellarAssetClient<'a>,
+}
+
+const POLICY: TokenPolicy = TokenPolicy {
+    max_per_payout: 10_000,
+    daily_limit: 15_000,
+    delay_above: 5_000,
+    delay_seconds: 3_600,
+};
+
+/// An account with 2 admins (threshold 2) and 2 operators (threshold 1),
+/// a Stellar Asset Contract token with a policy, and 100,000 units of it
+/// already in the account.
+fn setup<'a>() -> Setup<'a> {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+
+    let keys = keys();
+    let admins = vec![
+        &env,
+        public_key(&env, &keys.admins[0]),
+        public_key(&env, &keys.admins[1]),
+    ];
+    let operators = vec![
+        &env,
+        public_key(&env, &keys.operators[0]),
+        public_key(&env, &keys.operators[1]),
+    ];
+    let account_id = env.register(OmnibusAccount, (admins, operators, 2_u32, 1_u32));
+    let account = OmnibusAccountClient::new(&env, &account_id);
+
+    let issuer = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(issuer);
+    let token = sac.address();
+    let token_client = TokenClient::new(&env, &token);
+    let token_admin = StellarAssetClient::new(&env, &token);
+    token_admin.mint(&account_id, &100_000);
+
+    account.set_policy(&token, &POLICY);
+
+    Setup {
+        env,
+        keys,
+        account,
+        token,
+        token_client,
+        token_admin,
+    }
+}
+
+fn reference(env: &Env, n: u8) -> BytesN<32> {
+    BytesN::from_array(env, &[n; 32])
+}
+
+// ----------------------------------------------------------------------
+// Constructor
+// ----------------------------------------------------------------------
+
+#[test]
+fn constructor_stores_signers_and_thresholds() {
+    let s = setup();
+    let signers = s.account.signers();
+    assert_eq!(signers.len(), 4);
+    assert_eq!(
+        signers.get(public_key(&s.env, &s.keys.admins[0])),
+        Some(Role::Admin)
+    );
+    assert_eq!(
+        signers.get(public_key(&s.env, &s.keys.operators[1])),
+        Some(Role::Operator)
+    );
+    let thresholds = s.account.thresholds();
+    assert_eq!((thresholds.admin, thresholds.operator), (2, 1));
+    assert!(!s.account.is_paused());
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #1)")]
+fn constructor_rejects_admin_threshold_above_admin_count() {
+    let env = Env::default();
+    let k = keys();
+    let admins = vec![&env, public_key(&env, &k.admins[0])];
+    let operators = vec![&env, public_key(&env, &k.operators[0])];
+    env.register(OmnibusAccount, (admins, operators, 2_u32, 1_u32));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #2)")]
+fn constructor_rejects_duplicate_keys() {
+    let env = Env::default();
+    let k = keys();
+    let key = public_key(&env, &k.admins[0]);
+    let admins = vec![&env, key.clone()];
+    let operators = vec![&env, key];
+    env.register(OmnibusAccount, (admins, operators, 1_u32, 1_u32));
+}
+
+// ----------------------------------------------------------------------
+// Deposits: the token, not this contract, records the sub-account id
+// ----------------------------------------------------------------------
+
+#[test]
+fn deposit_to_w_address_credits_account_and_emits_muxed_id() {
+    let s = setup();
+    let customer_w = MuxedAddress::new(&s.account.address, 42);
+    assert!(customer_w.to_strkey().to_string().starts_with('W'));
+
+    let payer = Address::generate(&s.env);
+    s.token_admin.mint(&payer, &700);
+    s.token_client.transfer(&payer, &customer_w, &700);
+    // Tests only keep the events of the latest call, so read them first.
+    let all = s.env.events().all();
+
+    // One balance, held by the contract's C… address.
+    assert_eq!(s.token_client.balance(&s.account.address), 100_700);
+
+    // The token's transfer event carries the sub-account id in `to_muxed_id`.
+    let last = all.events().last().expect("transfer event");
+    let xdr::ContractEventBody::V0(body) = &last.body;
+    assert_eq!(
+        body.topics[0],
+        ScVal::Symbol("transfer".try_into().unwrap())
+    );
+    let ScVal::Map(Some(map)) = &body.data else {
+        panic!("muxed transfers carry a map: {:?}", body.data)
+    };
+    let muxed_id = map
+        .iter()
+        .find(|entry| entry.key == ScVal::Symbol("to_muxed_id".try_into().unwrap()))
+        .map(|entry| entry.val.clone());
+    assert_eq!(muxed_id, Some(ScVal::U64(42)));
+}
+
+// ----------------------------------------------------------------------
+// Payouts
+// ----------------------------------------------------------------------
+
+#[test]
+fn payout_sends_tokens_and_records_sub_id() {
+    let s = setup();
+    let recipient = Address::generate(&s.env);
+    let to: MuxedAddress = recipient.clone().into();
+
+    let id = s
+        .account
+        .payout(&42, &s.token, &to, &4_000, &reference(&s.env, 1));
+    let own_events = s.env.events().all().filter_by_contract(&s.account.address);
+
+    assert_eq!(id, 1);
+    assert_eq!(s.token_client.balance(&recipient), 4_000);
+    assert_eq!(s.token_client.balance(&s.account.address), 96_000);
+
+    let expected = events::PayoutSent {
+        token: s.token.clone(),
+        sub_id: 42,
+        id: 1,
+        to: recipient,
+        to_muxed_id: None,
+        amount: 4_000,
+        reference: reference(&s.env, 1),
+    };
+    assert_eq!(own_events, [expected.to_xdr(&s.env, &s.account.address)]);
+}
+
+#[test]
+fn payout_to_another_w_address_keeps_the_destination_id() {
+    let s = setup();
+    // Another exchange's omnibus account, paid at its customer id 9.
+    let other_exchange = s.env.register(
+        OmnibusAccount,
+        (
+            vec![&s.env, public_key(&s.env, &s.keys.admins[0])],
+            Vec::<BytesN<32>>::new(&s.env),
+            1_u32,
+            1_u32,
+        ),
+    );
+    let to = MuxedAddress::new(&other_exchange, 9);
+
+    s.account
+        .payout(&42, &s.token, &to, &1_000, &reference(&s.env, 2));
+    let own_events = s.env.events().all().filter_by_contract(&s.account.address);
+
+    assert_eq!(s.token_client.balance(&other_exchange), 1_000);
+    let expected = events::PayoutSent {
+        token: s.token.clone(),
+        sub_id: 42,
+        id: 1,
+        to: other_exchange,
+        to_muxed_id: Some(9),
+        amount: 1_000,
+        reference: reference(&s.env, 2),
+    };
+    assert_eq!(own_events, [expected.to_xdr(&s.env, &s.account.address)]);
+}
+
+#[test]
+fn payout_requires_the_accounts_own_authorization() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    s.account
+        .payout(&1, &s.token, &to, &10, &reference(&s.env, 3));
+
+    let auths = s.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, s.account.address);
+}
+
+#[test]
+fn payout_rejects_tokens_without_a_policy() {
+    let s = setup();
+    let other_token = s
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&s.env))
+        .address();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    let result = s
+        .account
+        .try_payout(&1, &other_token, &to, &10, &reference(&s.env, 4));
+    assert_eq!(result, Err(Ok(Error::TokenNotEnabled)));
+}
+
+#[test]
+fn payout_rejects_zero_and_oversized_amounts() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    assert_eq!(
+        s.account
+            .try_payout(&1, &s.token, &to, &0, &reference(&s.env, 5)),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        s.account
+            .try_payout(&1, &s.token, &to, &10_001, &reference(&s.env, 5)),
+        Err(Ok(Error::AboveMaxPerPayout))
+    );
+}
+
+#[test]
+fn payout_above_delay_threshold_must_be_queued() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    assert_eq!(
+        s.account
+            .try_payout(&1, &s.token, &to, &5_001, &reference(&s.env, 6)),
+        Err(Ok(Error::MustQueue))
+    );
+}
+
+#[test]
+fn daily_limit_is_enforced_and_resets_after_24_hours() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+
+    // 3 × 5,000 = 15,000 reaches the daily limit exactly.
+    for n in 0..3 {
+        s.account
+            .payout(&1, &s.token, &to, &5_000, &reference(&s.env, n));
+    }
+    assert_eq!(
+        s.account
+            .try_payout(&1, &s.token, &to, &1, &reference(&s.env, 9)),
+        Err(Ok(Error::DailyLimitExceeded))
+    );
+    assert_eq!(s.account.spend_window(&s.token).spent, 15_000);
+
+    // One second short of 24 hours: still blocked.
+    s.env.ledger().set_timestamp(1_000_000 + 86_399);
+    assert_eq!(
+        s.account
+            .try_payout(&1, &s.token, &to, &1, &reference(&s.env, 9)),
+        Err(Ok(Error::DailyLimitExceeded))
+    );
+
+    // At 24 hours a new window starts.
+    s.env.ledger().set_timestamp(1_000_000 + 86_400);
+    assert_eq!(s.account.spend_window(&s.token).spent, 0);
+    s.account
+        .payout(&1, &s.token, &to, &5_000, &reference(&s.env, 10));
+    assert_eq!(s.account.spend_window(&s.token).spent, 5_000);
+}
+
+// ----------------------------------------------------------------------
+// Timelocked queue
+// ----------------------------------------------------------------------
+
+#[test]
+fn queued_payout_waits_for_its_timelock_then_anyone_can_execute() {
+    let s = setup();
+    // Queue to a muxed destination, so the stored PendingPayout holds a
+    // muxed address (allowed in values, not in keys).
+    let recipient = Address::generate(&s.env);
+    let to = MuxedAddress::new(&recipient, 77);
+
+    let id = s
+        .account
+        .queue_payout(&42, &s.token, &to, &8_000, &reference(&s.env, 11));
+    let pending = s.account.pending_payout(&id).expect("queued");
+    assert_eq!(pending.to, to);
+    assert_eq!(pending.release_at, 1_000_000 + 3_600);
+    // Nothing moved yet.
+    assert_eq!(s.token_client.balance(&s.account.address), 100_000);
+
+    assert_eq!(
+        s.account.try_execute_payout(&id),
+        Err(Ok(Error::NotYetReleasable))
+    );
+
+    s.env.ledger().set_timestamp(1_000_000 + 3_600);
+    s.account.execute_payout(&id);
+
+    assert_eq!(s.token_client.balance(&recipient), 8_000);
+    assert_eq!(s.account.pending_payout(&id), None);
+    assert_eq!(s.account.spend_window(&s.token).spent, 8_000);
+    assert_eq!(
+        s.account.try_execute_payout(&id),
+        Err(Ok(Error::PayoutNotFound))
+    );
+}
+
+#[test]
+fn queued_payout_can_be_cancelled() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    let id = s
+        .account
+        .queue_payout(&42, &s.token, &to, &8_000, &reference(&s.env, 12));
+
+    s.account.cancel_payout(&id);
+
+    assert_eq!(s.account.pending_payout(&id), None);
+    s.env.ledger().set_timestamp(1_000_000 + 3_600);
+    assert_eq!(
+        s.account.try_execute_payout(&id),
+        Err(Ok(Error::PayoutNotFound))
+    );
+    assert_eq!(s.token_client.balance(&s.account.address), 100_000);
+}
+
+#[test]
+fn tightened_policy_holds_back_a_queued_payout() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    let id = s
+        .account
+        .queue_payout(&42, &s.token, &to, &8_000, &reference(&s.env, 13));
+
+    let tighter = TokenPolicy {
+        max_per_payout: 2_000,
+        daily_limit: 2_000,
+        delay_above: 1_000,
+        delay_seconds: 3_600,
+    };
+    s.account.set_policy(&s.token, &tighter);
+
+    s.env.ledger().set_timestamp(1_000_000 + 3_600);
+    assert_eq!(
+        s.account.try_execute_payout(&id),
+        Err(Ok(Error::AboveMaxPerPayout))
+    );
+}
+
+// ----------------------------------------------------------------------
+// Book transfers, pause, configuration
+// ----------------------------------------------------------------------
+
+#[test]
+fn book_transfer_emits_an_event_and_moves_no_tokens() {
+    let s = setup();
+    s.account
+        .book_transfer(&1, &2, &s.token, &300, &reference(&s.env, 14));
+    let own_events = s.env.events().all().filter_by_contract(&s.account.address);
+
+    assert_eq!(s.token_client.balance(&s.account.address), 100_000);
+    let expected = events::BookTransfer {
+        token: s.token.clone(),
+        from_sub: 1,
+        to_sub: 2,
+        amount: 300,
+        reference: reference(&s.env, 14),
+    };
+    assert_eq!(own_events, [expected.to_xdr(&s.env, &s.account.address)]);
+
+    assert_eq!(
+        s.account
+            .try_book_transfer(&1, &1, &s.token, &300, &reference(&s.env, 15)),
+        Err(Ok(Error::SameSubAccount))
+    );
+}
+
+#[test]
+fn pause_blocks_outflows_until_unpaused() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    let id = s
+        .account
+        .queue_payout(&42, &s.token, &to, &100, &reference(&s.env, 16));
+
+    s.account.pause();
+    assert!(s.account.is_paused());
+    assert_eq!(
+        s.account
+            .try_payout(&1, &s.token, &to, &10, &reference(&s.env, 17)),
+        Err(Ok(Error::Paused))
+    );
+    s.env.ledger().set_timestamp(1_000_000 + 3_600);
+    assert_eq!(s.account.try_execute_payout(&id), Err(Ok(Error::Paused)));
+    assert_eq!(s.account.try_pause(), Err(Ok(Error::Paused)));
+
+    s.account.unpause();
+    s.account.execute_payout(&id);
+    assert_eq!(s.account.try_unpause(), Err(Ok(Error::NotPaused)));
+}
+
+#[test]
+fn set_policy_validates_limits() {
+    let s = setup();
+    let bad = TokenPolicy {
+        max_per_payout: 10_000,
+        daily_limit: 9_999, // below max_per_payout
+        delay_above: 0,
+        delay_seconds: 0,
+    };
+    assert_eq!(
+        s.account.try_set_policy(&s.token, &bad),
+        Err(Ok(Error::InvalidPolicy))
+    );
+}
+
+#[test]
+fn removing_a_policy_disables_payouts() {
+    let s = setup();
+    s.account.remove_policy(&s.token);
+    assert_eq!(s.account.policy(&s.token), None);
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    assert_eq!(
+        s.account
+            .try_payout(&1, &s.token, &to, &10, &reference(&s.env, 18)),
+        Err(Ok(Error::TokenNotEnabled))
+    );
+}
+
+#[test]
+fn signers_can_be_added_and_removed_within_thresholds() {
+    let s = setup();
+    let new_key = BytesN::<32>::random(&s.env);
+    s.account.add_signer(&new_key, &Role::Operator);
+    assert_eq!(s.account.signers().len(), 5);
+    assert_eq!(
+        s.account.try_add_signer(&new_key, &Role::Admin),
+        Err(Ok(Error::DuplicateSigner))
+    );
+
+    s.account.remove_signer(&new_key);
+    assert_eq!(s.account.signers().len(), 4);
+
+    // Admin threshold is 2 with exactly 2 admins: removing one would break it.
+    assert_eq!(
+        s.account
+            .try_remove_signer(&public_key(&s.env, &s.keys.admins[0])),
+        Err(Ok(Error::WouldBreakThresholds))
+    );
+    assert_eq!(
+        s.account.try_set_thresholds(&3, &1),
+        Err(Ok(Error::InvalidThresholds))
+    );
+    s.account.set_thresholds(&1, &2);
+    s.account
+        .remove_signer(&public_key(&s.env, &s.keys.admins[0]));
+    assert_eq!(s.account.signers().len(), 3);
+}
+
+// ----------------------------------------------------------------------
+// __check_auth, with real signatures
+// ----------------------------------------------------------------------
+
+fn signature(env: &Env, key: &Keypair, payload: &BytesN<32>) -> SignerSig {
+    SignerSig {
+        public_key: public_key(env, key),
+        signature: BytesN::from_array(env, &key.sign(&payload.to_array()).to_bytes()),
+    }
+}
+
+/// Signatures from `signers`, sorted by public key as the contract requires.
+fn signatures(env: &Env, signers: &[&Keypair], payload: &BytesN<32>) -> Vec<SignerSig> {
+    let mut sorted: std::vec::Vec<&Keypair> = signers.to_vec();
+    sorted.sort_by_key(|k| k.public.to_bytes());
+    let mut out = Vec::new(env);
+    for key in sorted {
+        out.push_back(signature(env, key, payload));
+    }
+    out
+}
+
+fn self_call(env: &Env, account: &Address, fn_name: &str) -> Context {
+    Context::Contract(ContractContext {
+        contract: account.clone(),
+        fn_name: Symbol::new(env, fn_name),
+        args: Vec::<Val>::new(env),
+    })
+}
+
+fn check_auth(
+    s: &Setup,
+    signers: &[&Keypair],
+    contexts: std::vec::Vec<Context>,
+) -> Result<(), Result<Error, soroban_sdk::InvokeError>> {
+    let payload = BytesN::<32>::random(&s.env);
+    let sigs = signatures(&s.env, signers, &payload);
+    let mut ctx = Vec::new(&s.env);
+    for c in contexts {
+        ctx.push_back(c);
+    }
+    s.env.try_invoke_contract_check_auth::<Error>(
+        &s.account.address,
+        &payload,
+        sigs.into_val(&s.env),
+        &ctx,
+    )
+}
+
+#[test]
+fn check_auth_one_operator_can_pay_out() {
+    let s = setup();
+    let ctx = self_call(&s.env, &s.account.address, "payout");
+    assert_eq!(
+        check_auth(&s, &[&s.keys.operators[0]], std::vec![ctx]),
+        Ok(())
+    );
+}
+
+#[test]
+fn check_auth_operators_cannot_change_configuration() {
+    let s = setup();
+    for fn_name in ["set_policy", "add_signer", "unpause", "upgrade"] {
+        let ctx = self_call(&s.env, &s.account.address, fn_name);
+        assert_eq!(
+            check_auth(
+                &s,
+                &[&s.keys.operators[0], &s.keys.operators[1]],
+                std::vec![ctx]
+            ),
+            Err(Ok(Error::NotEnoughAdminSignatures)),
+            "{fn_name}"
+        );
+    }
+}
+
+#[test]
+fn check_auth_admin_changes_need_two_admins() {
+    let s = setup();
+    let ctx = self_call(&s.env, &s.account.address, "set_policy");
+    assert_eq!(
+        check_auth(&s, &[&s.keys.admins[0]], std::vec![ctx.clone()]),
+        Err(Ok(Error::NotEnoughAdminSignatures))
+    );
+    assert_eq!(
+        check_auth(&s, &[&s.keys.admins[0], &s.keys.admins[1]], std::vec![ctx]),
+        Ok(())
+    );
+}
+
+#[test]
+fn check_auth_admins_count_toward_the_operator_threshold() {
+    let s = setup();
+    let ctx = self_call(&s.env, &s.account.address, "queue_payout");
+    assert_eq!(check_auth(&s, &[&s.keys.admins[1]], std::vec![ctx]), Ok(()));
+}
+
+#[test]
+fn check_auth_denies_direct_token_transfers() {
+    let s = setup();
+    let ctx = Context::Contract(ContractContext {
+        contract: s.token.clone(),
+        fn_name: Symbol::new(&s.env, "transfer"),
+        args: Vec::<Val>::new(&s.env),
+    });
+    assert_eq!(
+        check_auth(&s, &[&s.keys.admins[0], &s.keys.admins[1]], std::vec![ctx]),
+        Err(Ok(Error::ExternalCallDenied))
+    );
+}
+
+#[test]
+fn check_auth_denies_unknown_functions_and_unknown_signers() {
+    let s = setup();
+    let ctx = self_call(&s.env, &s.account.address, "execute_payout");
+    assert_eq!(
+        check_auth(&s, &[&s.keys.admins[0], &s.keys.admins[1]], std::vec![ctx]),
+        Err(Ok(Error::UnknownFunction))
+    );
+
+    let stranger = Keypair::generate(&mut StdRng::seed_from_u64(99));
+    let ctx = self_call(&s.env, &s.account.address, "payout");
+    assert_eq!(
+        check_auth(&s, &[&stranger], std::vec![ctx]),
+        Err(Ok(Error::UnknownSigner))
+    );
+}
+
+#[test]
+fn check_auth_rejects_unsorted_or_empty_signatures() {
+    let s = setup();
+    let payload = BytesN::<32>::random(&s.env);
+    let ctx = vec![&s.env, self_call(&s.env, &s.account.address, "payout")];
+
+    let mut sorted = signatures(
+        &s.env,
+        &[&s.keys.operators[0], &s.keys.operators[1]],
+        &payload,
+    );
+    let first = sorted.pop_front().unwrap();
+    sorted.push_back(first); // now descending
+    assert_eq!(
+        s.env.try_invoke_contract_check_auth::<Error>(
+            &s.account.address,
+            &payload,
+            sorted.into_val(&s.env),
+            &ctx
+        ),
+        Err(Ok(Error::SignaturesNotSorted))
+    );
+
+    assert_eq!(
+        s.env.try_invoke_contract_check_auth::<Error>(
+            &s.account.address,
+            &payload,
+            Vec::<SignerSig>::new(&s.env).into_val(&s.env),
+            &ctx
+        ),
+        Err(Ok(Error::NoSignatures))
+    );
+}
+
+#[test]
+fn check_auth_rejects_a_forged_signature() {
+    let s = setup();
+    let payload = BytesN::<32>::random(&s.env);
+    let other_payload = BytesN::<32>::random(&s.env);
+    // Signed over a different payload.
+    let sigs = signatures(&s.env, &[&s.keys.operators[0]], &other_payload);
+    let ctx = vec![&s.env, self_call(&s.env, &s.account.address, "payout")];
+    let result = s.env.try_invoke_contract_check_auth::<Error>(
+        &s.account.address,
+        &payload,
+        sigs.into_val(&s.env),
+        &ctx,
+    );
+    assert!(result.is_err());
+}
+
+// ----------------------------------------------------------------------
+// End to end, no mocked auth
+// ----------------------------------------------------------------------
+
+/// Builds the signed authorization entry a wallet or backend would attach
+/// to a `payout` transaction, then runs the payout with only that entry.
+#[test]
+fn end_to_end_payout_with_real_signatures() {
+    let s = setup();
+    let recipient = Address::generate(&s.env);
+    let to: MuxedAddress = MuxedAddress::new(&recipient, 5);
+    let reference = reference(&s.env, 20);
+    let (sub_id, amount): (u64, i128) = (42, 2_500);
+
+    // From here on, no mocked auth: only the entry built below counts.
+    s.env.set_auths(&[]);
+
+    // 1. The invocation being authorized: payout(42, token, to, 2500, ref).
+    let args: Vec<Val> = (
+        sub_id,
+        s.token.clone(),
+        to.clone(),
+        amount,
+        reference.clone(),
+    )
+        .into_val(&s.env);
+    let mut sc_args: std::vec::Vec<ScVal> = std::vec::Vec::new();
+    for arg in args.iter() {
+        sc_args.push(ScVal::try_from_val(&s.env, &arg).unwrap());
+    }
+    let invocation = SorobanAuthorizedInvocation {
+        function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+            contract_address: s.account.address.clone().into(),
+            function_name: StringM::try_from("payout").unwrap().into(),
+            args: sc_args.try_into().unwrap(),
+        }),
+        sub_invocations: VecM::default(),
+    };
+
+    // 2. The payload the signers sign: sha256 of the authorization preimage.
+    let nonce = 1_i64;
+    let signature_expiration_ledger = s.env.ledger().sequence() + 100;
+    let preimage = HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
+        network_id: s.env.ledger().network_id().to_array().into(),
+        nonce,
+        signature_expiration_ledger,
+        invocation: invocation.clone(),
+    });
+    let preimage_xdr = preimage.to_xdr(Limits::none()).unwrap();
+    let payload: BytesN<32> = s
+        .env
+        .crypto()
+        .sha256(&Bytes::from_slice(&s.env, &preimage_xdr))
+        .into();
+
+    // 3. One operator signs (operator threshold is 1).
+    let sigs = signatures(&s.env, &[&s.keys.operators[1]], &payload);
+    let sig_val: Val = sigs.into_val(&s.env);
+    let entry = SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+            address: s.account.address.clone().into(),
+            nonce,
+            signature_expiration_ledger,
+            signature: ScVal::try_from_val(&s.env, &sig_val).unwrap(),
+        }),
+        root_invocation: invocation,
+    };
+    s.env.set_auths(&[entry]);
+
+    let id = s
+        .account
+        .payout(&sub_id, &s.token, &to, &amount, &reference);
+    assert_eq!(id, 1);
+    assert_eq!(s.token_client.balance(&recipient), 2_500);
+}
