@@ -1,0 +1,17 @@
+{
+  "network": "testnet",
+  "contract_id": "CBDG2VD2A6KRCA5Z3VNBTPV5YBDUXR4MAQJ5LYSABBABPHR54NOBX6X6",
+  "wasm_hash": "612d1c00c477eefc6567be832078f289452e668983e733a0e6062180d9fd0143",
+  "source_commit": "f78b341b83b4687ef32cf53c89659ddc2deea7bb",
+  "deployed_ledger": 6097043,
+  "toolchain": { "rust": "1.98.0", "stellar_cli": "30.0.1" },
+  "signers": {
+    "admin_threshold": 2,
+    "operator_threshold": 1,
+    "admins": [
+      "1ff2217c6fbb024edd061dfd2413fae2a64f473316ceb8f9cd140e46db96c4d0",
+      "4ca7964488114a2f509450a463bd6f4fc9bfd9b866d020b8aa2f72138eaea2b7"
+    ],
+    "operators": ["aed4488c3d0e3fbcfea2a82d88446cdb2c42037699ae01f385e873afd44a8cb9"]
+  }
+}

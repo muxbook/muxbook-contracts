@@ -77,12 +77,14 @@ Deposits are the token's own events: `transfer` with topics `[transfer, from, to
 
 ## Build and test
 
-Requires Rust with the `wasm32v1-none` target and Stellar CLI **30.0.1 or later** (Protocol 30).
+Requires Stellar CLI **30.0.1 or later** (Protocol 30). Rust is pinned to 1.98.0 in [`rust-toolchain.toml`](rust-toolchain.toml); rustup installs it, with the `wasm32v1-none` target, the first time you build.
 
 ```bash
 cargo test                 # 33 tests, including a payout signed with real ed25519 keys
 stellar contract build     # target/wasm32v1-none/release/muxbook_omnibus.wasm
 ```
+
+The Rust version is part of the contract's metadata, so building with a different compiler gives a different Wasm hash even when the code is the same.
 
 ## Deploy to testnet
 
@@ -101,6 +103,19 @@ The script creates CLI identities `muxbook-deployer` (funded), `muxbook-admin-1`
 | Enabled token | Native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`: max 1000 XLM per payout, 5000 XLM per day, payouts above 250 XLM wait 300 s ([`set_policy` tx](https://stellar.expert/explorer/testnet/tx/64bb950b9c49f18f69debe632dd26d4b1269ab6c1890fffac66013af48dff48a)) |
 
 The backend README lists a full testnet run against this deployment: deposits to `W…` addresses, immediate and timelocked payouts, a cancellation, and a book transfer, each with its transaction.
+
+### Verify the deployment
+
+[`deployments/testnet.json`](deployments/testnet.json) records the contract id, the Wasm hash, the commit it was built from, the toolchain, and the signers it was deployed with. CI's `verify-testnet-deployment` job rebuilds that commit and checks that the result matches both the recorded hash and the Wasm fetched from the network. To check it yourself:
+
+```bash
+git checkout f78b341b83b4687ef32cf53c89659ddc2deea7bb
+RUSTUP_TOOLCHAIN=1.98.0 stellar contract build
+shasum -a 256 target/wasm32v1-none/release/muxbook_omnibus.wasm
+stellar contract fetch --network testnet --id CBDG2VD2A6KRCA5Z3VNBTPV5YBDUXR4MAQJ5LYSABBABPHR54NOBX6X6 | shasum -a 256
+```
+
+Both hashes should be `612d1c00…0143`. Read the live signers with `stellar contract invoke --network testnet --id CBDG2VD2… --send=no -- signers`.
 
 ## Token compatibility
 

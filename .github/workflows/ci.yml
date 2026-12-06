@@ -10,7 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@1.98.0
         with:
           targets: wasm32v1-none
           components: rustfmt, clippy
@@ -23,3 +24,38 @@ jobs:
       - run: stellar contract build
       - name: Wasm hash
         run: sha256sum target/wasm32v1-none/release/muxbook_omnibus.wasm
+
+  # Rebuilds the source commit of the testnet deployment and checks that it
+  # produces exactly the Wasm that is running on chain.
+  verify-testnet-deployment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Read the deployment record
+        id: record
+        run: |
+          echo "commit=$(jq -r .source_commit deployments/testnet.json)" >> "$GITHUB_OUTPUT"
+          echo "hash=$(jq -r .wasm_hash deployments/testnet.json)" >> "$GITHUB_OUTPUT"
+          echo "rust=$(jq -r .toolchain.rust deployments/testnet.json)" >> "$GITHUB_OUTPUT"
+      - run: git checkout ${{ steps.record.outputs.commit }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.record.outputs.rust }}
+          targets: wasm32v1-none
+      - uses: stellar/stellar-cli@v30.0.1
+      - run: stellar contract build
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.record.outputs.rust }}
+      - name: Compare with the recorded hash
+        run: |
+          built=$(sha256sum target/wasm32v1-none/release/muxbook_omnibus.wasm | cut -d' ' -f1)
+          echo "built    $built"
+          echo "recorded ${{ steps.record.outputs.hash }}"
+          test "$built" = "${{ steps.record.outputs.hash }}"
+      - name: Compare with the chain
+        run: |
+          onchain=$(stellar contract fetch --network testnet --id "$(jq -r .contract_id deployments/testnet.json)" | sha256sum | cut -d' ' -f1)
+          echo "on chain $onchain"
+          test "$onchain" = "${{ steps.record.outputs.hash }}"
