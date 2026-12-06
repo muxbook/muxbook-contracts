@@ -448,6 +448,47 @@ fn book_transfer_emits_an_event_and_moves_no_tokens() {
 }
 
 #[test]
+fn book_transfer_rejects_zero_amounts_and_disabled_tokens() {
+    let s = setup();
+    assert_eq!(
+        s.account
+            .try_book_transfer(&1, &2, &s.token, &0, &reference(&s.env, 30)),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        s.account
+            .try_book_transfer(&1, &2, &s.token, &-5, &reference(&s.env, 31)),
+        Err(Ok(Error::InvalidAmount))
+    );
+
+    // A token the account has no policy for can't be booked either: the
+    // public record would show moves of an asset the account doesn't handle.
+    let other = s
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&s.env))
+        .address();
+    assert_eq!(
+        s.account
+            .try_book_transfer(&1, &2, &other, &10, &reference(&s.env, 32)),
+        Err(Ok(Error::TokenNotEnabled))
+    );
+}
+
+#[test]
+fn book_transfer_is_blocked_while_paused() {
+    let s = setup();
+    s.account.pause();
+    assert_eq!(
+        s.account
+            .try_book_transfer(&0, &2, &s.token, &10, &reference(&s.env, 33)),
+        Err(Ok(Error::Paused))
+    );
+    s.account.unpause();
+    s.account
+        .book_transfer(&0, &2, &s.token, &10, &reference(&s.env, 33));
+}
+
+#[test]
 fn pause_blocks_outflows_until_unpaused() {
     let s = setup();
     let to: MuxedAddress = Address::generate(&s.env).into();
