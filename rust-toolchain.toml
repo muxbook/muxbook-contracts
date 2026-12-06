@@ -1,0 +1,7 @@
+# Pinned so the Wasm is reproducible: the compiler version is part of the
+# contract's metadata, so a different Rust release gives a different hash.
+[toolchain]
+channel = "1.98.0"
+targets = ["wasm32v1-none"]
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -4,8 +4,10 @@ Thanks for helping. This repo holds the omnibus smart account that every Muxbook
 
 ## Set up
 
-- Rust stable with the `wasm32v1-none` target: `rustup target add wasm32v1-none`
+- Rust through rustup. `rust-toolchain.toml` pins 1.98.0 with the `wasm32v1-none` target, and rustup installs both on first use.
 - Stellar CLI **30.0.1 or later** (Protocol 30). Older CLIs can't build `soroban-sdk` 30 contracts.
+
+Change the pinned Rust version only in its own pull request: it changes the Wasm hash, and the hash recorded for the next deployment must come from the pinned toolchain.
 
 ```bash
 cargo test                                 # all tests
@@ -45,6 +47,8 @@ If a change needs one of these to move, open an issue first.
 ## Deploying
 
 `scripts/deploy-testnet.sh` creates `muxbook-*` CLI identities and refuses to deploy if any of them shares a key with another identity in your keystore. Use keys that belong to this deployment only; never reuse a key from another project.
+
+After a deployment or upgrade, update `deployments/testnet.json` with the contract id, Wasm hash, source commit and ledger, so CI keeps checking that the code on chain is the code in this repo.
 
 ## Commits and pull requests
 
