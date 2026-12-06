@@ -419,6 +419,70 @@ fn tightened_policy_holds_back_a_queued_payout() {
     );
 }
 
+#[test]
+fn queue_payout_still_respects_the_per_payout_cap() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    assert_eq!(
+        s.account
+            .try_queue_payout(&42, &s.token, &to, &10_001, &reference(&s.env, 40)),
+        Err(Ok(Error::AboveMaxPerPayout))
+    );
+    assert_eq!(
+        s.account
+            .try_queue_payout(&42, &s.token, &to, &0, &reference(&s.env, 41)),
+        Err(Ok(Error::InvalidAmount))
+    );
+}
+
+#[test]
+fn queueing_does_not_use_the_daily_limit_until_execution() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    let id = s
+        .account
+        .queue_payout(&42, &s.token, &to, &9_000, &reference(&s.env, 42));
+    assert_eq!(s.account.spend_window(&s.token).spent, 0);
+
+    // Immediate payouts can still use the whole daily limit meanwhile...
+    for n in 0..3 {
+        s.account
+            .payout(&1, &s.token, &to, &5_000, &reference(&s.env, 43 + n));
+    }
+    // ...and then the queued payout waits for the next window.
+    s.env.ledger().set_timestamp(1_000_000 + 3_600);
+    assert_eq!(
+        s.account.try_execute_payout(&id),
+        Err(Ok(Error::DailyLimitExceeded))
+    );
+    s.env.ledger().set_timestamp(1_000_000 + 86_400);
+    s.account.execute_payout(&id);
+    assert_eq!(s.account.spend_window(&s.token).spent, 9_000);
+}
+
+#[test]
+fn queued_payouts_can_be_cancelled_while_paused() {
+    // Pausing is the emergency brake; cancelling a suspicious queued payout
+    // must still work while it is on.
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    let id = s
+        .account
+        .queue_payout(&42, &s.token, &to, &8_000, &reference(&s.env, 50));
+    s.account.pause();
+    assert_eq!(
+        s.account
+            .try_queue_payout(&42, &s.token, &to, &1, &reference(&s.env, 51)),
+        Err(Ok(Error::Paused))
+    );
+    s.account.cancel_payout(&id);
+    assert_eq!(s.account.pending_payout(&id), None);
+    assert_eq!(
+        s.account.try_cancel_payout(&id),
+        Err(Ok(Error::PayoutNotFound))
+    );
+}
+
 // ----------------------------------------------------------------------
 // Book transfers, pause, configuration
 // ----------------------------------------------------------------------
