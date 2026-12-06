@@ -80,7 +80,7 @@ Deposits are the token's own events: `transfer` with topics `[transfer, from, to
 Requires Rust with the `wasm32v1-none` target and Stellar CLI **30.0.1 or later** (Protocol 30).
 
 ```bash
-cargo test                 # 28 tests, including a payout signed with real ed25519 keys
+cargo test                 # 33 tests, including a payout signed with real ed25519 keys
 stellar contract build     # target/wasm32v1-none/release/muxbook_omnibus.wasm
 ```
 
@@ -105,6 +105,10 @@ The backend README lists a full testnet run against this deployment: deposits to
 ## Token compatibility
 
 Stellar Asset Contracts support `W…` destinations natively. A custom SEP-41 token works if its `transfer` takes `to: MuxedAddress` and emits `to_muxed_id` as CAP-67 describes; tokens whose `transfer` takes a plain `Address` reject `M…` and `W…` destinations.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): setup, what counts as a breaking change, the rules the contract must keep, and how tests are written.
 
 ## License
 
