@@ -723,6 +723,34 @@ fn book_transfer_emits_an_event_and_moves_no_tokens() {
     );
 }
 
+/// Deposits to the plain `C…` address have no sub-account id. The backend
+/// books them to sub-account 0 ("suspense") and assigns them to a customer
+/// with a book transfer, so the contract must accept 0 on either side.
+#[test]
+fn book_transfer_can_assign_suspense_funds_and_refund_to_suspense() {
+    let s = setup();
+    s.account
+        .book_transfer(&0, &7, &s.token, &250, &reference(&s.env, 60));
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.account.address),
+        [events::BookTransfer {
+            token: s.token.clone(),
+            from_sub: 0,
+            to_sub: 7,
+            amount: 250,
+            reference: reference(&s.env, 60),
+        }
+        .to_xdr(&s.env, &s.account.address)]
+    );
+    s.account
+        .book_transfer(&7, &0, &s.token, &250, &reference(&s.env, 61));
+
+    // A payout may also name sub-account 0, to refund an unassigned deposit.
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    s.account
+        .payout(&0, &s.token, &to, &100, &reference(&s.env, 62));
+}
+
 #[test]
 fn book_transfer_rejects_zero_amounts_and_disabled_tokens() {
     let s = setup();
