@@ -82,7 +82,7 @@ The full list, with how to rebuild a balance from it, is in [docs/events.md](doc
 Requires Stellar CLI **30.0.1 or later** (Protocol 30). Rust is pinned to 1.98.0 in [`rust-toolchain.toml`](rust-toolchain.toml); rustup installs it, with the `wasm32v1-none` target, the first time you build.
 
 ```bash
-cargo test                 # 35 tests, including a payout signed with real ed25519 keys
+cargo test                 # 38 tests, including a payout signed with real ed25519 keys
 stellar contract build     # target/wasm32v1-none/release/muxbook_omnibus.wasm
 ```
 

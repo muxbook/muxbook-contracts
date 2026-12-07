@@ -339,6 +339,64 @@ fn daily_limit_is_enforced_and_resets_after_24_hours() {
     assert_eq!(s.account.spend_window(&s.token).spent, 5_000);
 }
 
+#[test]
+fn payout_limits_are_inclusive_at_their_boundaries() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+
+    // Exactly `delay_above` is still an immediate payout.
+    s.account.payout(
+        &1,
+        &s.token,
+        &to,
+        &POLICY.delay_above,
+        &reference(&s.env, 40),
+    );
+
+    // Exactly `max_per_payout` is allowed, but only through the queue.
+    assert_eq!(
+        s.account.try_payout(
+            &1,
+            &s.token,
+            &to,
+            &POLICY.max_per_payout,
+            &reference(&s.env, 41)
+        ),
+        Err(Ok(Error::MustQueue))
+    );
+    let id = s.account.queue_payout(
+        &1,
+        &s.token,
+        &to,
+        &POLICY.max_per_payout,
+        &reference(&s.env, 41),
+    );
+    assert_eq!(s.account.pending_payout(&id).unwrap().amount, 10_000);
+}
+
+#[test]
+fn a_payout_larger_than_the_balance_fails_and_changes_nothing() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    // A second token with a policy, but only 3,000 in the account.
+    let poor_token = s
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&s.env))
+        .address();
+    StellarAssetClient::new(&s.env, &poor_token).mint(&s.account.address, &3_000);
+    s.account.set_policy(&poor_token, &POLICY);
+
+    assert!(s
+        .account
+        .try_payout(&1, &poor_token, &to, &5_000, &reference(&s.env, 42))
+        .is_err());
+    assert_eq!(
+        TokenClient::new(&s.env, &poor_token).balance(&s.account.address),
+        3_000
+    );
+    assert_eq!(s.account.spend_window(&poor_token).spent, 0);
+}
+
 // ----------------------------------------------------------------------
 // Timelocked queue
 // ----------------------------------------------------------------------
@@ -707,6 +765,70 @@ fn signer_and_threshold_changes_reject_invalid_requests() {
     );
     // Nothing changed after the failed calls.
     assert_eq!(s.account.signers().len(), 4);
+}
+
+#[test]
+fn configuration_changes_publish_events() {
+    let s = setup();
+    let key = BytesN::<32>::random(&s.env);
+
+    s.account.add_signer(&key, &Role::Operator);
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.account.address),
+        [events::SignerAdded {
+            public_key: key.clone(),
+            role: Role::Operator
+        }
+        .to_xdr(&s.env, &s.account.address)]
+    );
+
+    s.account.remove_signer(&key);
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.account.address),
+        [events::SignerRemoved {
+            public_key: key.clone()
+        }
+        .to_xdr(&s.env, &s.account.address)]
+    );
+
+    s.account.set_thresholds(&1, &2);
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.account.address),
+        [events::ThresholdsChanged {
+            admin: 1,
+            operator: 2
+        }
+        .to_xdr(&s.env, &s.account.address)]
+    );
+
+    s.account.pause();
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.account.address),
+        [events::Paused {}.to_xdr(&s.env, &s.account.address)]
+    );
+    s.account.unpause();
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.account.address),
+        [events::Unpaused {}.to_xdr(&s.env, &s.account.address)]
+    );
+
+    s.account.remove_policy(&s.token);
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.account.address),
+        [events::PolicyRemoved {
+            token: s.token.clone()
+        }
+        .to_xdr(&s.env, &s.account.address)]
+    );
+    s.account.set_policy(&s.token, &POLICY);
+    assert_eq!(
+        s.env.events().all().filter_by_contract(&s.account.address),
+        [events::PolicySet {
+            token: s.token.clone(),
+            policy: POLICY
+        }
+        .to_xdr(&s.env, &s.account.address)]
+    );
 }
 
 // ----------------------------------------------------------------------
