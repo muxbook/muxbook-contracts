@@ -10,7 +10,7 @@ extern crate std;
 use std::string::ToString;
 
 use ed25519_dalek::{Keypair, Signer};
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{rngs::StdRng, Rng, SeedableRng};
 use soroban_sdk::{
     auth::{Context, ContractContext},
     testutils::{Address as _, BytesN as _, Events as _, Ledger as _, MuxedAddress as _},
@@ -395,6 +395,123 @@ fn a_payout_larger_than_the_balance_fails_and_changes_nothing() {
         3_000
     );
     assert_eq!(s.account.spend_window(&poor_token).spent, 0);
+}
+
+#[test]
+fn token_policies_and_spend_windows_are_independent() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+
+    let other = s
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&s.env))
+        .address();
+    StellarAssetClient::new(&s.env, &other).mint(&s.account.address, &50_000);
+    let tight = TokenPolicy {
+        max_per_payout: 100,
+        daily_limit: 100,
+        delay_above: 100,
+        delay_seconds: 60,
+    };
+    s.account.set_policy(&other, &tight);
+
+    // Spending the other token's whole day does not touch this token's.
+    s.account
+        .payout(&1, &other, &to, &100, &reference(&s.env, 50));
+    assert_eq!(
+        s.account
+            .try_payout(&1, &other, &to, &1, &reference(&s.env, 51)),
+        Err(Ok(Error::DailyLimitExceeded))
+    );
+    assert_eq!(s.account.spend_window(&s.token).spent, 0);
+    s.account
+        .payout(&1, &s.token, &to, &5_000, &reference(&s.env, 52));
+    assert_eq!(s.account.spend_window(&other).spent, 100);
+
+    // Removing one token's policy leaves the other usable.
+    s.account.remove_policy(&other);
+    assert_eq!(
+        s.account
+            .try_payout(&1, &other, &to, &1, &reference(&s.env, 53)),
+        Err(Ok(Error::TokenNotEnabled))
+    );
+    s.account
+        .payout(&1, &s.token, &to, &1, &reference(&s.env, 54));
+}
+
+/// Runs a few hundred random operations and checks the rules that must
+/// hold after every one: tokens are conserved, no 24-hour window is over the
+/// daily limit, and the account never pays out while paused.
+#[test]
+fn random_operations_never_break_the_limits() {
+    let s = setup();
+    let mut rng = StdRng::seed_from_u64(2026);
+    let recipient = Address::generate(&s.env);
+    let to: MuxedAddress = recipient.clone().into();
+    let mut now = 1_000_000_u64;
+    let mut queued: std::vec::Vec<u64> = std::vec::Vec::new();
+
+    for step in 0..300_u32 {
+        let paused = s.account.is_paused();
+        match rng.gen_range(0, 7) {
+            0 | 1 => {
+                let amount = rng.gen_range(1, 6_001_i128);
+                let r = s.account.try_payout(
+                    &1,
+                    &s.token,
+                    &to,
+                    &amount,
+                    &reference(&s.env, (step % 250) as u8),
+                );
+                if r.is_ok() {
+                    assert!(!paused, "paid out while paused at step {step}");
+                    assert!(amount <= POLICY.delay_above);
+                }
+            }
+            2 => {
+                let amount = rng.gen_range(1, 11_001_i128);
+                if let Ok(Ok(id)) =
+                    s.account
+                        .try_queue_payout(&2, &s.token, &to, &amount, &reference(&s.env, 1))
+                {
+                    assert!(amount <= POLICY.max_per_payout);
+                    queued.push(id);
+                }
+            }
+            3 => {
+                if let Some(id) = queued.pop() {
+                    if s.account.try_execute_payout(&id).is_ok() {
+                        assert!(!paused);
+                    } else if rng.gen_bool(0.5) {
+                        s.account.cancel_payout(&id);
+                    } else {
+                        queued.push(id);
+                    }
+                }
+            }
+            4 => now += rng.gen_range(0, 40_000),
+            5 => {
+                if paused {
+                    s.account.unpause();
+                } else if rng.gen_bool(0.2) {
+                    s.account.pause();
+                }
+            }
+            _ => {}
+        }
+        s.env.ledger().set_timestamp(now);
+
+        // Tokens are conserved.
+        assert_eq!(
+            s.token_client.balance(&s.account.address) + s.token_client.balance(&recipient),
+            100_000,
+            "tokens leaked at step {step}"
+        );
+        // The contract's own window total never passes the limit.
+        assert!(s.account.spend_window(&s.token).spent <= POLICY.daily_limit);
+    }
+    // Something real happened.
+    assert!(s.token_client.balance(&recipient) > 0);
 }
 
 // ----------------------------------------------------------------------
