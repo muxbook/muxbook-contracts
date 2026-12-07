@@ -397,6 +397,43 @@ fn queued_payout_can_be_cancelled() {
 }
 
 #[test]
+fn queued_payouts_get_sequential_ids_and_unknown_ids_are_rejected() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+
+    let first = s
+        .account
+        .queue_payout(&1, &s.token, &to, &6_000, &reference(&s.env, 30));
+    let second = s
+        .account
+        .queue_payout(&2, &s.token, &to, &7_000, &reference(&s.env, 31));
+    assert_eq!(second, first + 1);
+
+    // Cancelling one leaves the other, and ids are never reused.
+    s.account.cancel_payout(&first);
+    assert!(s.account.pending_payout(&second).is_some());
+    let third = s
+        .account
+        .queue_payout(&3, &s.token, &to, &6_500, &reference(&s.env, 32));
+    assert_eq!(third, second + 1);
+
+    // Ids that were never issued, or already cancelled, are not found.
+    assert_eq!(
+        s.account.try_cancel_payout(&first),
+        Err(Ok(Error::PayoutNotFound))
+    );
+    assert_eq!(
+        s.account.try_cancel_payout(&999),
+        Err(Ok(Error::PayoutNotFound))
+    );
+    assert_eq!(
+        s.account.try_execute_payout(&999),
+        Err(Ok(Error::PayoutNotFound))
+    );
+    assert_eq!(s.account.pending_payout(&999), None);
+}
+
+#[test]
 fn tightened_policy_holds_back_a_queued_payout() {
     let s = setup();
     let to: MuxedAddress = Address::generate(&s.env).into();
