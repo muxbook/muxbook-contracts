@@ -71,6 +71,8 @@ Topics come first, then the data map.
 
 Deposits are the token's own events: `transfer` with topics `[transfer, from, to, asset]` and data `{amount, to_muxed_id}`, or `mint` when the issuer pays.
 
+The full list, with how to rebuild a balance from it, is in [docs/events.md](docs/events.md).
+
 ## Signing
 
 `__check_auth` expects the signature to be a list of `{ public_key: BytesN<32>, signature: BytesN<64> }`, sorted by public key with no duplicates. Each signs the standard Soroban authorization payload. `muxbook-backend` builds these for payouts and admin changes; [`src/test.rs`](contracts/omnibus/src/test.rs) shows the payload construction in Rust (`end_to_end_payout_with_real_signatures`).
