@@ -135,7 +135,7 @@ Stellar Asset Contracts support `W…` destinations natively. A custom SEP-41 to
 
 ## Contributing
 
-Start with [docs/architecture.md](docs/architecture.md), a tour of the code. See [CONTRIBUTING.md](CONTRIBUTING.md): setup, what counts as a breaking change, the rules the contract must keep, and how tests are written.
+Start with [docs/architecture.md](docs/architecture.md), a tour of the code; building an integration? Read [docs/integration.md](docs/integration.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md). See [CONTRIBUTING.md](CONTRIBUTING.md): setup, what counts as a breaking change, the rules the contract must keep, and how tests are written.
 
 ## License
 
