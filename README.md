@@ -125,6 +125,10 @@ stellar contract fetch --network testnet --id CBDG2VD2A6KRCA5Z3VNBTPV5YBDUXR4MAQ
 
 Both hashes should be `612d1c00…0143`. Read the live signers with `stellar contract invoke --network testnet --id CBDG2VD2… --send=no -- signers`.
 
+## Security
+
+The code has not been audited. [docs/threat-model.md](docs/threat-model.md) says what the contract defends against and what it leaves to the operator; report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
 ## Token compatibility
 
 Stellar Asset Contracts support `W…` destinations natively. A custom SEP-41 token works if its `transfer` takes `to: MuxedAddress` and emits `to_muxed_id` as CAP-67 describes; tokens whose `transfer` takes a plain `Address` reject `M…` and `W…` destinations.
