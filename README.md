@@ -109,6 +109,12 @@ The backend README lists a full testnet run against this deployment: deposits to
 [`deployments/testnet.json`](deployments/testnet.json) records the contract id, the Wasm hash, the commit it was built from, the toolchain, and the signers it was deployed with. CI's `verify-testnet-deployment` job rebuilds that commit and checks that the result matches both the recorded hash and the Wasm fetched from the network. To check it yourself:
 
 ```bash
+scripts/verify-deployment.sh testnet --rebuild
+```
+
+It fetches the Wasm from the network, then rebuilds the recorded commit in a temporary worktree with the recorded Rust version, and fails if either hash differs from the record. Without `--rebuild` it only checks the chain. The same steps by hand:
+
+```bash
 git checkout f78b341b83b4687ef32cf53c89659ddc2deea7bb
 RUSTUP_TOOLCHAIN=1.98.0 stellar contract build
 shasum -a 256 target/wasm32v1-none/release/muxbook_omnibus.wasm
