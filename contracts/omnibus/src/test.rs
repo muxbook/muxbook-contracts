@@ -671,6 +671,44 @@ fn signers_can_be_added_and_removed_within_thresholds() {
     assert_eq!(s.account.signers().len(), 3);
 }
 
+#[test]
+fn signer_and_threshold_changes_reject_invalid_requests() {
+    let s = setup();
+
+    // Removing a key that was never added.
+    assert_eq!(
+        s.account.try_remove_signer(&BytesN::<32>::random(&s.env)),
+        Err(Ok(Error::SignerNotFound))
+    );
+
+    // A threshold of zero would let anyone authorize.
+    assert_eq!(
+        s.account.try_set_thresholds(&0, &1),
+        Err(Ok(Error::InvalidThresholds))
+    );
+    assert_eq!(
+        s.account.try_set_thresholds(&2, &0),
+        Err(Ok(Error::InvalidThresholds))
+    );
+    // Operator signatures can come from admins too, so the operator threshold
+    // may be as high as the number of all signers, but no higher.
+    assert_eq!(
+        s.account.try_set_thresholds(&2, &5),
+        Err(Ok(Error::InvalidThresholds))
+    );
+    s.account.set_thresholds(&2, &4);
+    assert_eq!(s.account.thresholds().operator, 4);
+
+    // With 4 signers needed, removing any one of them would break it.
+    assert_eq!(
+        s.account
+            .try_remove_signer(&public_key(&s.env, &s.keys.operators[0])),
+        Err(Ok(Error::WouldBreakThresholds))
+    );
+    // Nothing changed after the failed calls.
+    assert_eq!(s.account.signers().len(), 4);
+}
+
 // ----------------------------------------------------------------------
 // __check_auth, with real signatures
 // ----------------------------------------------------------------------
