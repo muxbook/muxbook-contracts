@@ -133,6 +133,58 @@ fn constructor_stores_signers_and_thresholds() {
     assert!(!s.account.is_paused());
 }
 
+/// Deploys with the given shape and returns the contract error it panicked
+/// with, or None if it deployed.
+fn constructor_error(
+    admins: usize,
+    operators: usize,
+    admin_t: u32,
+    operator_t: u32,
+) -> Option<u32> {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let env = Env::default();
+    let ids = |n: usize| {
+        let mut out = Vec::new(&env);
+        for _ in 0..n {
+            out.push_back(BytesN::<32>::random(&env));
+        }
+        out
+    };
+    let (a, o) = (ids(admins), ids(operators));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        env.register(OmnibusAccount, (a, o, admin_t, operator_t));
+    }));
+    result.err().map(|payload| {
+        let text = payload
+            .downcast_ref::<std::string::String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).into()))
+            .unwrap_or_default();
+        // "HostError: Error(Contract, #N)"
+        text.split("Contract, #")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+#[test]
+fn constructor_rejects_thresholds_that_could_never_be_met() {
+    let invalid = Error::InvalidThresholds as u32;
+    // Valid shapes deploy.
+    assert_eq!(constructor_error(1, 0, 1, 1), None);
+    assert_eq!(constructor_error(2, 3, 2, 5), None);
+    // No admins: nothing could ever change the configuration.
+    assert_eq!(constructor_error(0, 2, 1, 1), Some(invalid));
+    // A zero threshold would let anyone authorize.
+    assert_eq!(constructor_error(2, 1, 0, 1), Some(invalid));
+    assert_eq!(constructor_error(2, 1, 2, 0), Some(invalid));
+    // More signatures than there are signers.
+    assert_eq!(constructor_error(2, 1, 3, 1), Some(invalid));
+    assert_eq!(constructor_error(2, 1, 2, 4), Some(invalid));
+}
+
 #[test]
 #[should_panic(expected = "Error(Contract, #1)")]
 fn constructor_rejects_admin_threshold_above_admin_count() {
