@@ -22,4 +22,4 @@ Notable changes to the contract and its tooling. The contract is pre-release: un
 
 ### Documentation
 
-- Architecture, event reference, threat model, integration guide, security policy.
+- Architecture, event reference, threat model, integration guide, operations runbook, security policy.

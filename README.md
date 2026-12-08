@@ -127,7 +127,7 @@ Both hashes should be `612d1c00…0143`. Read the live signers with `stellar con
 
 ## Security
 
-The code has not been audited. [docs/threat-model.md](docs/threat-model.md) says what the contract defends against and what it leaves to the operator; report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+The code has not been audited. Running an account? [docs/operations.md](docs/operations.md) covers incidents, key rotation and upgrades. [docs/threat-model.md](docs/threat-model.md) says what the contract defends against and what it leaves to the operator; report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## Token compatibility
 
