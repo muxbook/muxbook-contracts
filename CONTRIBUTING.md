@@ -12,6 +12,7 @@ Change the pinned Rust version only in its own pull request: it changes the Wasm
 ```bash
 cargo test                                 # all tests
 cargo fmt --all && cargo clippy --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps   # docs must build without warnings
 stellar contract build                     # target/wasm32v1-none/release/muxbook_omnibus.wasm
 ```
 
