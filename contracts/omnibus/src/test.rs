@@ -1052,6 +1052,109 @@ fn check_auth_operators_cannot_change_configuration() {
     }
 }
 
+const OPERATOR_FUNCTIONS: [&str; 5] = [
+    "payout",
+    "queue_payout",
+    "cancel_payout",
+    "book_transfer",
+    "pause",
+];
+const ADMIN_FUNCTIONS: [&str; 7] = [
+    "add_signer",
+    "remove_signer",
+    "set_thresholds",
+    "set_policy",
+    "remove_policy",
+    "unpause",
+    "upgrade",
+];
+
+/// Every function the account authorizes, checked against every signer
+/// combination. A new function that is not added to `auth.rs` is refused
+/// (see the next test); one added to the wrong list shows up here.
+#[test]
+fn check_auth_every_function_needs_exactly_its_role() {
+    let s = setup();
+    let [a1, a2] = &s.keys.admins;
+    let [o1, o2] = &s.keys.operators;
+
+    for name in OPERATOR_FUNCTIONS {
+        let ctx = || std::vec![self_call(&s.env, &s.account.address, name)];
+        // Threshold 1: any single signer, operator or admin, is enough.
+        for signer in [o1, o2, a1, a2] {
+            assert_eq!(check_auth(&s, &[signer], ctx()), Ok(()), "{name}");
+        }
+    }
+
+    for name in ADMIN_FUNCTIONS {
+        let ctx = || std::vec![self_call(&s.env, &s.account.address, name)];
+        // Threshold 2 admins: no operator, and no single admin, is enough.
+        for signers in [
+            std::vec![o1],
+            std::vec![o1, o2],
+            std::vec![a1],
+            std::vec![a1, o1],
+            std::vec![a1, o1, o2],
+        ] {
+            assert_eq!(
+                check_auth(&s, &signers, ctx()),
+                Err(Ok(Error::NotEnoughAdminSignatures)),
+                "{name} with {} signer(s)",
+                signers.len()
+            );
+        }
+        assert_eq!(check_auth(&s, &[a1, a2], ctx()), Ok(()), "{name}");
+        assert_eq!(check_auth(&s, &[a1, a2, o1, o2], ctx()), Ok(()), "{name}");
+    }
+}
+
+/// Functions anyone can call (`execute_payout`, the views) never need the
+/// account's authorization, so the account refuses to authorize them: it
+/// only signs for functions it knows.
+#[test]
+fn check_auth_refuses_functions_it_does_not_know() {
+    let s = setup();
+    for name in [
+        "execute_payout",
+        "signers",
+        "thresholds",
+        "is_paused",
+        "policy",
+        "spend_window",
+        "pending_payout",
+        "transfer",
+        "__constructor",
+    ] {
+        let ctx = self_call(&s.env, &s.account.address, name);
+        assert_eq!(
+            check_auth(&s, &[&s.keys.admins[0], &s.keys.admins[1]], std::vec![ctx]),
+            Err(Ok(Error::UnknownFunction)),
+            "{name}"
+        );
+    }
+}
+
+/// One signature set authorizes a whole transaction's contexts, so the
+/// strictest function in it decides.
+#[test]
+fn check_auth_applies_the_strictest_requirement_in_a_batch() {
+    let s = setup();
+    let ctx = || {
+        std::vec![
+            self_call(&s.env, &s.account.address, "payout"),
+            self_call(&s.env, &s.account.address, "set_policy"),
+        ]
+    };
+    assert_eq!(
+        check_auth(&s, &[&s.keys.operators[0]], ctx()),
+        Err(Ok(Error::NotEnoughAdminSignatures))
+    );
+    assert_eq!(
+        check_auth(&s, &[&s.keys.admins[0], &s.keys.admins[1]], ctx()),
+        Ok(())
+    );
+}
+
 #[test]
 fn check_auth_admin_changes_need_two_admins() {
     let s = setup();
