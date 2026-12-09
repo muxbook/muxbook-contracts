@@ -772,6 +772,69 @@ fn using_the_account_extends_the_life_of_what_it_touches() {
 }
 
 #[test]
+fn a_queued_payout_is_one_second_too_early_before_its_release_time() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    let id = s
+        .account
+        .queue_payout(&42, &s.token, &to, &8_000, &reference(&s.env, 32));
+
+    s.env.ledger().set_timestamp(1_000_000 + 3_600 - 1);
+    assert_eq!(
+        s.account.try_execute_payout(&id),
+        Err(Ok(Error::NotYetReleasable))
+    );
+    s.env.ledger().set_timestamp(1_000_000 + 3_600);
+    s.account.execute_payout(&id);
+}
+
+#[test]
+fn executing_a_queued_payout_publishes_what_was_queued() {
+    let s = setup();
+    let recipient = Address::generate(&s.env);
+    let to = MuxedAddress::new(&recipient, 77);
+    let id = s
+        .account
+        .queue_payout(&42, &s.token, &to, &8_000, &reference(&s.env, 33));
+
+    s.env.ledger().set_timestamp(1_000_000 + 3_600);
+    s.account.execute_payout(&id);
+
+    // The send event repeats the queued destination, muxed id and reference,
+    // so an indexer can match it to the queue event by `id`.
+    let expected = events::PayoutSent {
+        token: s.token.clone(),
+        sub_id: 42,
+        id,
+        to: recipient,
+        to_muxed_id: Some(77),
+        amount: 8_000,
+        reference: reference(&s.env, 33),
+    };
+    let own_events = s.env.events().all().filter_by_contract(&s.account.address);
+    assert_eq!(own_events, [expected.to_xdr(&s.env, &s.account.address)]);
+}
+
+#[test]
+fn payout_ids_are_never_reused_after_a_cancel_or_an_execution() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    let first = s
+        .account
+        .queue_payout(&42, &s.token, &to, &6_000, &reference(&s.env, 34));
+    s.account.cancel_payout(&first);
+    let second = s
+        .account
+        .queue_payout(&42, &s.token, &to, &6_000, &reference(&s.env, 35));
+    s.env.ledger().set_timestamp(1_000_000 + 3_600);
+    s.account.execute_payout(&second);
+    let third = s
+        .account
+        .queue_payout(&42, &s.token, &to, &6_000, &reference(&s.env, 36));
+    assert_eq!((first, second, third), (1, 2, 3));
+}
+
+#[test]
 fn queued_payouts_can_be_cancelled_while_paused() {
     // Pausing is the emergency brake; cancelling a suspicious queued payout
     // must still work while it is on.
