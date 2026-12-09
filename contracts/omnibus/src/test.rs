@@ -724,6 +724,53 @@ fn queueing_does_not_use_the_daily_limit_until_execution() {
     assert_eq!(s.account.spend_window(&s.token).spent, 9_000);
 }
 
+/// Entries expire unless extended, and an expired signer list or policy
+/// would lock the account. Using the account must push every entry it
+/// touches back out to about 30 days.
+#[test]
+fn using_the_account_extends_the_life_of_what_it_touches() {
+    use crate::types::DataKey;
+    use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
+
+    let s = setup();
+    let day: u32 = 17_280;
+    let full = 30 * day;
+    let to: MuxedAddress = Address::generate(&s.env).into();
+    let id = s
+        .account
+        .queue_payout(&42, &s.token, &to, &8_000, &reference(&s.env, 30));
+
+    let ttls = |s: &Setup| {
+        s.env.as_contract(&s.account.address, || {
+            (
+                s.env.storage().instance().get_ttl(),
+                s.env.storage().persistent().get_ttl(&DataKey::Pending(id)),
+                s.env
+                    .storage()
+                    .persistent()
+                    .get_ttl(&DataKey::Policy(s.token.clone())),
+            )
+        })
+    };
+
+    let (instance, pending, policy) = ttls(&s);
+    assert_eq!((instance, pending, policy), (full, full, full));
+
+    // Ten days pass; the entries are older, not yet extended.
+    let now = s.env.ledger().sequence();
+    s.env.ledger().set_sequence_number(now + 10 * day);
+    let (instance, _, policy) = ttls(&s);
+    assert_eq!(instance, full - 10 * day);
+    assert_eq!(policy, full - 10 * day);
+
+    // A payout touches the instance (signers, thresholds) and the policy.
+    s.account
+        .payout(&1, &s.token, &to, &10, &reference(&s.env, 31));
+    let (instance, _, policy) = ttls(&s);
+    assert_eq!(instance, full);
+    assert_eq!(policy, full);
+}
+
 #[test]
 fn queued_payouts_can_be_cancelled_while_paused() {
     // Pausing is the emergency brake; cancelling a suspicious queued payout
