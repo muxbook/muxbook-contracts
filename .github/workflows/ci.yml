@@ -26,6 +26,8 @@ jobs:
       # soroban-sdk 30 only builds contract Wasm through Stellar CLI 30 or later.
       - uses: stellar/stellar-cli@v30.0.1
       - run: stellar contract build
+      - name: Wasm size budget
+        run: scripts/check-wasm-size.sh
       - name: Wasm hash
         run: sha256sum target/wasm32v1-none/release/muxbook_omnibus.wasm
 
