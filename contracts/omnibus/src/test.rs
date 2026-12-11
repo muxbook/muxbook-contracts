@@ -834,6 +834,36 @@ fn payout_ids_are_never_reused_after_a_cancel_or_an_execution() {
     assert_eq!((first, second, third), (1, 2, 3));
 }
 
+/// A rough guard against a change that makes the common calls much more
+/// expensive. Tests run the contract natively, so these numbers leave out
+/// Wasm execution; the ceilings are about three times what the calls use
+/// today, enough to catch an accidental loop or a pile of extra storage
+/// reads, not to predict fees.
+#[test]
+fn common_calls_stay_within_a_resource_ceiling() {
+    let s = setup();
+    let to: MuxedAddress = Address::generate(&s.env).into();
+
+    s.account
+        .payout(&1, &s.token, &to, &10, &reference(&s.env, 40));
+    let payout = s.env.cost_estimate().resources();
+    assert!(payout.instructions < 1_000_000, "{payout:?}");
+    assert!(payout.write_entries <= 8, "{payout:?}");
+    assert!(payout.write_bytes < 4_000, "{payout:?}");
+
+    let id = s
+        .account
+        .queue_payout(&1, &s.token, &to, &8_000, &reference(&s.env, 41));
+    let queue = s.env.cost_estimate().resources();
+    assert!(queue.instructions < 600_000, "{queue:?}");
+    assert!(queue.write_entries <= 6, "{queue:?}");
+
+    s.account.cancel_payout(&id);
+    let cancel = s.env.cost_estimate().resources();
+    assert!(cancel.instructions < 300_000, "{cancel:?}");
+    assert!(cancel.write_entries <= 4, "{cancel:?}");
+}
+
 #[test]
 fn queued_payouts_can_be_cancelled_while_paused() {
     // Pausing is the emergency brake; cancelling a suspicious queued payout
