@@ -82,7 +82,7 @@ The full list, with how to rebuild a balance from it, is in [docs/events.md](doc
 Requires Stellar CLI **30.0.1 or later** (Protocol 30). Rust is pinned to 1.98.0 in [`rust-toolchain.toml`](rust-toolchain.toml); rustup installs it, with the `wasm32v1-none` target, the first time you build.
 
 ```bash
-cargo test                 # 49 tests, including a payout signed with real ed25519 keys
+cargo test                 # 50 tests, including a payout signed with real ed25519 keys
 stellar contract build     # target/wasm32v1-none/release/muxbook_omnibus.wasm
 ```
 
@@ -135,7 +135,7 @@ Stellar Asset Contracts support `W…` destinations natively. A custom SEP-41 to
 
 ## Contributing
 
-Start with [docs/architecture.md](docs/architecture.md), a tour of the code; building an integration? Read [docs/integration.md](docs/integration.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md). See [CONTRIBUTING.md](CONTRIBUTING.md): setup, what counts as a breaking change, the rules the contract must keep, and how tests are written.
+Start with [docs/architecture.md](docs/architecture.md), a tour of the code; building an integration? Read [docs/integration.md](docs/integration.md) and the [FAQ](docs/faq.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md). See [CONTRIBUTING.md](CONTRIBUTING.md): setup, what counts as a breaking change, the rules the contract must keep, and how tests are written.
 
 ## License
 
